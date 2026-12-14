@@ -14,7 +14,20 @@ This README is the landing page and the **specification of the interface** (mast
 own README with everything that is specific to the family: the instances of the device, their settings and the status of
 the implementation.
 
-> **Status: design.** No implementation exists yet, the interface below is a proposal. Stories and branches follow.
+> **Status: STM32H5 implemented (branch `Dev/STM32H5`).** Clock source selection, adoption of an already
+> running calendar (no write to a calendar that is valid), initialization of a lost calendar, calendar
+> set/get, Unix time conversion, daylight saving, alarms A/B, the periodic wake-up timer, timestamp
+> register decoding, digital calibration, time shift, the RTC_OUT2 output, the RTC_REFIN reference clock
+> and backup registers (forwarded to Tamp) are implemented and unit tested on all 12 STM32H5 lines.
+> Integration tests run on NUCLEO-H563ZI, NUCLEO-H503RB and NUCLEO-H533RE. Not implemented yet: RTC_OUT1
+> and RTC_TS (PC13 has no GPIO alternate-function entry, so no pin table could be generated for it -
+> `Rtc_InitTimestampGpio` returns an error), the wake-up timer's sub-second clock resolution (ck_spre /
+> 1 Hz only), EXTI wake-up line wiring and the backup-domain-reset path of `ForceInit` - see Rtc.c for the
+> exact list. The module enables the backup domain write access itself through the Pwr module
+> (`Pwr_Set_BackupAccessActive`) in `Rtc_Init`.
+>
+> **STM32C0 (branch `Dev/STM32C0`, Cortex-M0+, RM0490 chapter 24):** implemented as a subset of the interface, see
+> the section *STM32C0 specifics* below.
 
 ---
 
@@ -59,7 +72,8 @@ things apart:
 
 Rules:
 
-1. `Rtc_Init` unlocks the backup domain, checks the clock source and the calendar. If the RTC runs with the requested
+1. `Rtc_Init` requests the write access to the backup domain from the Pwr module (an error of the Pwr module ends the call, the
+   module stays uninitialized), unlocks the RTC registers, checks the clock source and the calendar. If the RTC runs with the requested
    clock and the calendar is initialized, it **only adopts** the state (`Rtc_Get_TimeState` returns `RTC_TIME_VALID`)
    and keeps the alarms, the wake-up timer and the calendar untouched; with `ForceInit` it resets the backup domain and
    starts again. If the clock source is not ready within the timeout, the call returns an error and nothing is changed.
@@ -88,7 +102,8 @@ master.
 
 | Family | Branch | RTC | Backup registers | Status |
 |---|---|---|---|---|
-| STM32H5 | `Dev/STM32H5` | `RTC` + `TAMP`, calendar and binary mode, two alarms, 17-bit wake-up timer, timestamp, 0.95 ppm digital calibration, reference clock input, TrustZone and privilege protection | 32 (in `TAMP`) | planned (first) |
+| STM32H5 | `Dev/STM32H5` | `RTC` + `TAMP`, calendar and binary mode, two alarms, 17-bit wake-up timer, timestamp, 0.95 ppm digital calibration, reference clock input, TrustZone and privilege protection | 32 (in `TAMP`) | implemented (binary mode, the 17-bit wake-up timer resolution and TrustZone/privilege not yet, see the status note above) |
+| STM32C0 | `Dev/STM32C0` | `RTC`, calendar, one alarm (A), timestamp, 0.95 ppm digital calibration, time shift, reference clock input, no wake-up timer, no `TAMP` | 4 x 16 bit (`PWR_BKPxR`, through the Pwr module) | implemented (see *STM32C0 specifics*) |
 | STM32U5 | `Dev/STM32U5` | `RTC` + `TAMP`, same IP generation as the H5 | 32 (in `TAMP`) | planned |
 | STM32L4, STM32G4 | `Dev/STM32L4`, `Dev/STM32G4` | `RTC` | 32 (in `RTC`) | planned |
 | STM32H7, STM32F7 | `Dev/STM32H7`, `Dev/STM32F7` | `RTC` | 32 (in `RTC`) | planned |
@@ -98,6 +113,48 @@ master.
 A function without a meaning in a family stays in the interface, returns `RTC_REQUEST_ERROR` and suppresses the unused
 parameters (for example the binary mode on a family that does not have it, the reference clock input, the second alarm
 mask bits that the hardware does not have).
+
+### STM32C0 specifics
+
+Public interface of the STM32H5 module, hardware according to RM0490 chapter 24 (STM32C011 / C031 / C051 / C071 / C091 /
+C092). The functions below behave differently from the STM32H5 text of this README:
+
+- **Not available (the functions return `RTC_REQUEST_ERROR`):** the wake-up timer (`Rtc_Set_WakeUpTimer`,
+  `Rtc_Set_WakeUpTimerActive/Inactive`, `Rtc_Get_WakeUpFlag`, `Rtc_Set_WakeUpFlagClear`), alarm B (`RTC_ALARM_B` does not
+  exist, only `RTC_ALARM_A` and `RTC_ALARM_CNT`), the tamper inputs, the binary mode, the sub-second alarm mask.
+- **No backup domain protection.** The RTC registers are not write protected by `PWR_CR1.DBP` on STM32C0, so `Rtc_Init`
+  does not call the Pwr backup access functions. The RTC APB interface clock (`RCC_PERIPH_RTCAPB`) is enabled by `Rtc_Init`.
+- **Clock source.** LSE, LSI and HSE / 32 (`RCC_CSR1.RTCSEL`). The selection is written once per backup domain life; a
+  different source than the selected one is refused by the Rcc module and `Rtc_Init` returns an error. `ForceInit`
+  re-initializes the calendar only, there is no backup domain reset in the Rcc module.
+- **Interrupt.** The RTC has one NVIC line (`NVIC_PERIPH_IRQ_RTC`), routed through the direct EXTI
+  line 19 (`EXTI_LINE_RTC`). `Rtc_Init` registers the handler, sets the priority (0 - 3) and activates the line,
+  `Rtc_Deinit` deactivates both. The handler calls the same code as `Rtc_Task` (alarm A and timestamp callbacks); a
+  polling application may still call `Rtc_Task`.
+- **Backup registers.** 4 registers of 16 bits in the Pwr module (`PWR_BKP0R` - `PWR_BKP3R`); `Rtc_Get_BackupRegisterCount`
+  returns 4, a value above `RTC_BACKUP_DATA_MAX` (0xFFFF) or an index above 3 is refused.
+- **Pins.** RTC_OUT1, RTC_OUT2, RTC_TS and RTC_REFIN have no alternate-function number: the RTC takes the pin over when the
+  function is enabled (RM0490 24.3.3, tables 100 and 101). `Rtc_Set_Output` and the timestamp therefore do not configure
+  the GPIO, only `Rtc_Set_ReferenceClockActive` sets the RTC_REFIN pin as a digital input without a pull. RTC_OUT1 / RTC_TS
+  are on PA4 (packages below 48 pins, `RTC_OUT1_PIN_PA4`) or PC13 (48 pins and more, `RTC_OUT1_PIN_PC13`), RTC_OUT2 on PA4
+  (48 pins and more, `RTC_OUT2_PIN_PA4`), RTC_REFIN on PB7 or PB15 (48 pins and more, `RTC_REFIN_PIN_PB15`). The items
+  that the device line does not have are not in the enumerations (STM32C011 has only the PA4 and PB7 items).
+- **Reference clock.** `CR.REFCKON` needs `PREDIV_S = 255`, so `Rtc_Set_ReferenceClockActive` refuses the HSE / 32 source
+  (`PREDIV_S = 9999`); `Rtc_Set_TimeShift` is refused while `REFCKON` is set (RM0490, the shift register must not be
+  written then).
+- **Device errata** (ES0568 / ES0569 / ES0618 / ES0624 / ES0625 section 2.7):
+  - 2.7.1 calendar initialization may fail in case of consecutive INIT mode entry - workaround in the module: after
+    every initialization mode (`Rtc_Init` of a lost calendar, `Rtc_Set_DateTime`, `Rtc_Set_UnixTime`) `BYPSHAD` is cleared
+    and the module waits for `ICSR.RSF`; test `Ut_Rtc_Set_DateTime_BypassShadowSet_ClearsBypassAndSynchronizes`.
+  - 2.7.2 alarm flag set in debug mode with a sub-second mask - no workaround, the module does not use the sub-second
+    alarm mask (`ALRMASSR` stays zero).
+  - 2.7.3 (STM32C011 / C031) a system reset resets the RTC - no workaround; the calendar is reported as lost
+    (`RTC_TIME_LOST`) by `Rtc_Get_TimeState` after such a reset, the application initializes it again.
+  - PC13 (RTC_OUT1 / RTC_TS) disturbs the LSE on the LQFP packages - the application shall not use PC13 as RTC output with
+    an LSE crystal on those packages.
+- **Unit tests** run on all 12 STM32C0 configurations (Rcc, Pwr, Nvic, Exti, Gpio mocked, the RTC registers emulated by
+  RegMem with a small model of the INIT / RSF / ALRAWF handshakes). **Integration tests** are only compiled and linked
+  (STM32C011x6, STM32C071xB, STM32C092xC), no STM32C0 board exists.
 
 ---
 
@@ -231,6 +288,13 @@ rtc_BackupData_t bootCnt = 0u;
 - **Clock source and reset.** The source is selected once; a change needs a reset of the backup domain and loses the
   calendar and the backup registers of the families where the reset erases them. `Rtc_Init` with a different source than
   the running one returns an error unless `ForceInit` is set.
+- **Backup domain write access.** `Rtc_Init` takes one reference of the access through `Pwr_Set_BackupAccessActive` and
+  holds it while the module is initialized (all the functions that write an RTC register need the initialized module);
+  a repeated `Rtc_Init` does not take a second one, and a failed `Rtc_Init` releases the reference it took.
+  `Rtc_Deinit` releases it through `Pwr_Set_BackupAccessInactive`. The access of the Pwr module is reference counted,
+  so the reference of the Rtc module and the one of the Tamp module do not cancel each other; the protection is
+  enabled again when the last holder releases it. The Rcc module writes the same bit by itself (the LSE), which the Pwr
+  module accepts by design.
 - **LSE start-up.** The crystal needs hundreds of ms to seconds to start; the wait is bounded by the timeout of the RCC
   module and reported as an error. The LSI works without a crystal but its accuracy (a few percent) is not suited for a
   calendar - use it only for a rough time keeping or as a fallback chosen by the application.
