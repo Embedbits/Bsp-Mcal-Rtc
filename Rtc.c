@@ -695,7 +695,7 @@ rtc_RequestState_t Rtc_Get_DateTime( rtc_DateTime_t * const dateTime )
     if( RTC_REQUEST_OK == syncState )
     {
         rtc_DateTime_t  prevRead;
-        rtc_DateTime_t  currRead = { 0u };
+        rtc_DateTime_t  currRead = { .WeekDay = RTC_WEEKDAY_MONDAY };
         rtc_FlagState_t stable   = RTC_FLAG_INACTIVE;
 
         Rtc_ReadCalendarRaw( &prevRead );
@@ -1985,7 +1985,7 @@ static uint8_t Rtc_Bin2Bcd( uint8_t binVal )
     uint8_t tens = binVal / RTC_BCD_DIGIT_RADIX;
     uint8_t ones = binVal % RTC_BCD_DIGIT_RADIX;
 
-    return ( (uint8_t)( ( tens << RTC_BCD_NIBBLE_SHIFT ) | ones ) );
+    return ( (uint8_t)( ( (uint32_t)tens << RTC_BCD_NIBBLE_SHIFT ) | ones ) );
 }
 
 
@@ -2070,7 +2070,7 @@ static rtc_RequestState_t Rtc_ValidateDateTime( const rtc_DateTime_t * const dat
  */
 static int32_t Rtc_DaysFromCivil( uint16_t year, uint8_t month, uint8_t day )
 {
-    int32_t  y = (int32_t)year;
+    int32_t  civilYear = (int32_t)year;
     uint32_t mAdj;
     int32_t  era;
     uint32_t yoe;
@@ -2079,7 +2079,7 @@ static int32_t Rtc_DaysFromCivil( uint16_t year, uint8_t month, uint8_t day )
 
     if( RTC_CIVIL_MONTH_ADJUST >= month )
     {
-        y--;
+        civilYear--;
         mAdj = (uint32_t)month + RTC_CIVIL_MONTH_OFFSET_EARLY;
     }
     else
@@ -2087,16 +2087,16 @@ static int32_t Rtc_DaysFromCivil( uint16_t year, uint8_t month, uint8_t day )
         mAdj = (uint32_t)month - RTC_CIVIL_MONTH_OFFSET_LATE;
     }
 
-    if( 0 <= y )
+    if( 0 <= civilYear )
     {
-        era = y / RTC_CIVIL_ERA_YEARS;
+        era = civilYear / RTC_CIVIL_ERA_YEARS;
     }
     else
     {
-        era = ( y - RTC_CIVIL_ERA_YEAR_ADJUST ) / RTC_CIVIL_ERA_YEARS;
+        era = ( civilYear - RTC_CIVIL_ERA_YEAR_ADJUST ) / RTC_CIVIL_ERA_YEARS;
     }
 
-    yoe = (uint32_t)( y - ( era * RTC_CIVIL_ERA_YEARS ) );
+    yoe = (uint32_t)( civilYear - ( era * RTC_CIVIL_ERA_YEARS ) );
     doy = ( ( RTC_CIVIL_DOY_NUM * mAdj ) + RTC_CIVIL_DOY_ADD ) / RTC_CIVIL_DOY_DIV +
           (uint32_t)day - RTC_DAY_MIN;
     doe = ( yoe * RTC_CIVIL_DOE_YEAR_DAYS ) + ( yoe / RTC_CIVIL_DOE_DIV4 ) -
@@ -2113,40 +2113,40 @@ static int32_t Rtc_DaysFromCivil( uint16_t year, uint8_t month, uint8_t day )
  */
 static void Rtc_CivilFromDays( int32_t days, uint16_t * const year, uint8_t * const month, uint8_t * const day )
 {
-    int32_t  z   = days + RTC_CIVIL_EPOCH_OFFSET;
-    int32_t  era = z / RTC_CIVIL_ERA_DAYS;
-    uint32_t doe = (uint32_t)( z - ( era * RTC_CIVIL_ERA_DAYS ) );
-    uint32_t yoe = ( doe - ( doe / RTC_CIVIL_YOE_DIV1460 ) + ( doe / RTC_CIVIL_YOE_DIV36524 ) -
-                     ( doe / RTC_CIVIL_YOE_DIV146096 ) ) / RTC_CIVIL_DOE_YEAR_DAYS;
-    int32_t  y   = (int32_t)yoe + ( era * RTC_CIVIL_ERA_YEARS );
-    uint32_t doy = doe - ( ( RTC_CIVIL_DOE_YEAR_DAYS * yoe ) + ( yoe / RTC_CIVIL_DOE_DIV4 ) -
-                           ( yoe / RTC_CIVIL_DOE_DIV100 ) );
-    uint32_t mp  = ( ( RTC_CIVIL_DOY_DIV * doy ) + RTC_CIVIL_DOY_ADD ) / RTC_CIVIL_DOY_NUM;
-    uint32_t d   = doy - ( ( ( RTC_CIVIL_DOY_NUM * mp ) + RTC_CIVIL_DOY_ADD ) / RTC_CIVIL_DOY_DIV ) +
-                   RTC_DAY_MIN;
-    uint32_t m;
+    int32_t  shiftedDays = days + RTC_CIVIL_EPOCH_OFFSET;
+    int32_t  era         = shiftedDays / RTC_CIVIL_ERA_DAYS;
+    uint32_t doe         = (uint32_t)( shiftedDays - ( era * RTC_CIVIL_ERA_DAYS ) );
+    uint32_t yoe         = ( doe - ( doe / RTC_CIVIL_YOE_DIV1460 ) + ( doe / RTC_CIVIL_YOE_DIV36524 ) -
+                             ( doe / RTC_CIVIL_YOE_DIV146096 ) ) / RTC_CIVIL_DOE_YEAR_DAYS;
+    int32_t  civilYear   = (int32_t)yoe + ( era * RTC_CIVIL_ERA_YEARS );
+    uint32_t doy         = doe - ( ( RTC_CIVIL_DOE_YEAR_DAYS * yoe ) + ( yoe / RTC_CIVIL_DOE_DIV4 ) -
+                                   ( yoe / RTC_CIVIL_DOE_DIV100 ) );
+    uint32_t marchMonth  = ( ( RTC_CIVIL_DOY_DIV * doy ) + RTC_CIVIL_DOY_ADD ) / RTC_CIVIL_DOY_NUM;
+    uint32_t civilDay    = doy - ( ( ( RTC_CIVIL_DOY_NUM * marchMonth ) + RTC_CIVIL_DOY_ADD ) /
+                                   RTC_CIVIL_DOY_DIV ) + RTC_DAY_MIN;
+    uint32_t civilMonth;
 
-    if( RTC_CIVIL_MP_THRESHOLD > mp )
+    if( RTC_CIVIL_MP_THRESHOLD > marchMonth )
     {
-        m = mp + RTC_CIVIL_MP_OFFSET_LATE;
+        civilMonth = marchMonth + RTC_CIVIL_MP_OFFSET_LATE;
     }
     else
     {
-        m = mp - RTC_CIVIL_MP_OFFSET_EARLY;
+        civilMonth = marchMonth - RTC_CIVIL_MP_OFFSET_EARLY;
     }
 
-    if( RTC_CIVIL_MONTH_ADJUST >= m )
+    if( RTC_CIVIL_MONTH_ADJUST >= civilMonth )
     {
-        y++;
+        civilYear++;
     }
     else
     {
         /* Not January / February, no year carry */
     }
 
-    *year  = (uint16_t)y;
-    *month = (uint8_t)m;
-    *day   = (uint8_t)d;
+    *year  = (uint16_t)civilYear;
+    *month = (uint8_t)civilMonth;
+    *day   = (uint8_t)civilDay;
 }
 
 
@@ -2430,7 +2430,9 @@ static uint32_t Rtc_BuildAlarmReg( const rtc_AlarmConfig_t * const alarmConfig )
     uint32_t maskBits = 0u;
     uint32_t wdSel    = 0u;
 
-    if( 0u != ( alarmConfig->Mask & RTC_ALARM_MASK_SECONDS ) )
+    const uint32_t alarmMask = (uint32_t)alarmConfig->Mask;
+
+    if( 0u != ( alarmMask & (uint32_t)RTC_ALARM_MASK_SECONDS ) )
     {
         maskBits |= RTC_ALRMAR_MSK1;
     }
@@ -2439,7 +2441,7 @@ static uint32_t Rtc_BuildAlarmReg( const rtc_AlarmConfig_t * const alarmConfig )
         /* Seconds compared */
     }
 
-    if( 0u != ( alarmConfig->Mask & RTC_ALARM_MASK_MINUTES ) )
+    if( 0u != ( alarmMask & (uint32_t)RTC_ALARM_MASK_MINUTES ) )
     {
         maskBits |= RTC_ALRMAR_MSK2;
     }
@@ -2448,7 +2450,7 @@ static uint32_t Rtc_BuildAlarmReg( const rtc_AlarmConfig_t * const alarmConfig )
         /* Minutes compared */
     }
 
-    if( 0u != ( alarmConfig->Mask & RTC_ALARM_MASK_HOURS ) )
+    if( 0u != ( alarmMask & (uint32_t)RTC_ALARM_MASK_HOURS ) )
     {
         maskBits |= RTC_ALRMAR_MSK3;
     }
@@ -2457,7 +2459,7 @@ static uint32_t Rtc_BuildAlarmReg( const rtc_AlarmConfig_t * const alarmConfig )
         /* Hours compared */
     }
 
-    if( 0u != ( alarmConfig->Mask & RTC_ALARM_MASK_DAY ) )
+    if( 0u != ( alarmMask & (uint32_t)RTC_ALARM_MASK_DAY ) )
     {
         maskBits |= RTC_ALRMAR_MSK4;
     }
@@ -2466,7 +2468,7 @@ static uint32_t Rtc_BuildAlarmReg( const rtc_AlarmConfig_t * const alarmConfig )
         /* Day / weekday compared */
     }
 
-    if( 0u != ( alarmConfig->Mask & RTC_ALARM_MASK_WEEKDAY ) )
+    if( 0u != ( alarmMask & (uint32_t)RTC_ALARM_MASK_WEEKDAY ) )
     {
         wdSel = RTC_ALRMAR_WDSEL;
     }
