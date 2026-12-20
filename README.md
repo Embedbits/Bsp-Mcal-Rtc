@@ -14,7 +14,18 @@ This README is the landing page and the **specification of the interface** (mast
 own README with everything that is specific to the family: the instances of the device, their settings and the status of
 the implementation.
 
-> **Status: design.** No implementation exists yet, the interface below is a proposal. Stories and branches follow.
+> **Status: STM32H5 and STM32H7 implemented** (branches `Dev/STM32H5`, `Dev/STM32H7`; the STM32H7 specifics, also
+> STM32H7R / STM32H7S, are in the chapter "STM32H7 implementation"). Clock source selection, adoption of an already
+> running calendar (no write to a calendar that is valid), initialization of a lost calendar, calendar
+> set/get, Unix time conversion, daylight saving, alarms A/B, the periodic wake-up timer, timestamp
+> register decoding, digital calibration, time shift, the RTC_OUT2 output, the RTC_REFIN reference clock
+> and backup registers (forwarded to Tamp) are implemented and unit tested on all 12 STM32H5 lines.
+> Integration tests run on NUCLEO-H563ZI, NUCLEO-H503RB and NUCLEO-H533RE. Not implemented yet: RTC_OUT1
+> and RTC_TS (PC13 has no GPIO alternate-function entry, so no pin table could be generated for it -
+> `Rtc_InitTimestampGpio` returns an error), the wake-up timer's sub-second clock resolution (ck_spre /
+> 1 Hz only), EXTI wake-up line wiring and the backup-domain-reset path of `ForceInit` - see Rtc.c for the
+> exact list. The module enables the backup domain write access itself through the Pwr module
+> (`Pwr_Set_BackupAccessActive`) in `Rtc_Init`.
 
 ---
 
@@ -59,7 +70,8 @@ things apart:
 
 Rules:
 
-1. `Rtc_Init` unlocks the backup domain, checks the clock source and the calendar. If the RTC runs with the requested
+1. `Rtc_Init` requests the write access to the backup domain from the Pwr module (an error of the Pwr module ends the call, the
+   module stays uninitialized), unlocks the RTC registers, checks the clock source and the calendar. If the RTC runs with the requested
    clock and the calendar is initialized, it **only adopts** the state (`Rtc_Get_TimeState` returns `RTC_TIME_VALID`)
    and keeps the alarms, the wake-up timer and the calendar untouched; with `ForceInit` it resets the backup domain and
    starts again. If the clock source is not ready within the timeout, the call returns an error and nothing is changed.
@@ -88,10 +100,11 @@ master.
 
 | Family | Branch | RTC | Backup registers | Status |
 |---|---|---|---|---|
-| STM32H5 | `Dev/STM32H5` | `RTC` + `TAMP`, calendar and binary mode, two alarms, 17-bit wake-up timer, timestamp, 0.95 ppm digital calibration, reference clock input, TrustZone and privilege protection | 32 (in `TAMP`) | planned (first) |
+| STM32H5 | `Dev/STM32H5` | `RTC` + `TAMP`, calendar and binary mode, two alarms, 17-bit wake-up timer, timestamp, 0.95 ppm digital calibration, reference clock input, TrustZone and privilege protection | 32 (in `TAMP`) | implemented (binary mode, the 17-bit wake-up timer resolution and TrustZone/privilege not yet, see the status note above) |
 | STM32U5 | `Dev/STM32U5` | `RTC` + `TAMP`, same IP generation as the H5 | 32 (in `TAMP`) | planned |
 | STM32L4, STM32G4 | `Dev/STM32L4`, `Dev/STM32G4` | `RTC` | 32 (in `RTC`) | planned |
-| STM32H7, STM32F7 | `Dev/STM32H7`, `Dev/STM32F7` | `RTC` | 32 (in `RTC`) | planned |
+| STM32H7 | `Dev/STM32H7` | `RTC` (STM32H72x / H73x / H742 ... H757: the older RTC with `RTC_ISR`; STM32H7A3 / H7B0 / H7B3, STM32H7R / STM32H7S: `RTC_ICSR` / `SR` / `SCR`), calendar, two alarms, wake-up timer, timestamp, calibration (see "STM32H7 implementation") | 32 (in `RTC` or in `TAMP`) | implemented, unit tests on 7 lines, integration tests run on NUCLEO-H7A3ZI-Q, NUCLEO-H723ZG and NUCLEO-H755ZI-Q |
+| STM32F7 | `Dev/STM32F7` | `RTC` | 32 (in `RTC`) | planned |
 | STM32F4 | `Dev/STM32F4` | `RTC` | 20 (in `RTC`) | planned |
 | STM32U3 | `Dev/STM32U3` | `RTC` + `TAMP` | device dependent | planned |
 
@@ -231,6 +244,13 @@ rtc_BackupData_t bootCnt = 0u;
 - **Clock source and reset.** The source is selected once; a change needs a reset of the backup domain and loses the
   calendar and the backup registers of the families where the reset erases them. `Rtc_Init` with a different source than
   the running one returns an error unless `ForceInit` is set.
+- **Backup domain write access.** `Rtc_Init` takes one reference of the access through `Pwr_Set_BackupAccessActive` and
+  holds it while the module is initialized (all the functions that write an RTC register need the initialized module);
+  a repeated `Rtc_Init` does not take a second one, and a failed `Rtc_Init` releases the reference it took.
+  `Rtc_Deinit` releases it through `Pwr_Set_BackupAccessInactive`. The access of the Pwr module is reference counted,
+  so the reference of the Rtc module and the one of the Tamp module do not cancel each other; the protection is
+  enabled again when the last holder releases it. The Rcc module writes the same bit by itself (the LSE), which the Pwr
+  module accepts by design.
 - **LSE start-up.** The crystal needs hundreds of ms to seconds to start; the wait is bounded by the timeout of the RCC
   module and reported as an error. The LSI works without a crystal but its accuracy (a few percent) is not suited for a
   calendar - use it only for a rough time keeping or as a fallback chosen by the application.
@@ -327,6 +347,54 @@ target_link_libraries( User_Lib PRIVATE Rtc_Lib )
 1. Link `Rtc_Lib` to your CMake library.
 2. Include `Rtc_Port.h` in your project.
 3. Configure the module as needed for your hardware.
+
+---
+
+## STM32H7 implementation
+
+Branch `Dev/STM32H7`, library `Rtc_Lib`. The port of the STM32H5 module (the same `Rtc_Port.h`, the logic of `Rtc.c`
+unchanged; RM0433, RM0399, RM0455, RM0468, RM0477 chapter Real-time clock). Status: implemented with the same scope and the
+same open points as on STM32H5 (status note above). The unit tests (45 cases) pass on STM32H723, H743, H755, H7A3, H7B3,
+H7R3 and H7S7. The integration tests (6 cases: initialization, calendar set / get, backup register through the Tamp
+module, backup register count, RTC_OUT2 pin, RTC_REFIN pin) pass on NUCLEO-H7A3ZI-Q, NUCLEO-H723ZG and NUCLEO-H755ZI-Q.
+
+### Not verified
+
+- STM32H7R / STM32H7S are verified by the unit tests only (NUCLEO-H7S3L8 is not on the IT agent).
+- The alarms, the wake-up timer, the timestamp, the calibration and the time shift are verified by the unit tests only.
+
+### Two RTC variants
+
+| Lines | Status and flags | Output | Tamper and backup registers |
+|---|---|---|---|
+| STM32H723 / H725 / H730 / H733 / H735, H742 / H743 / H745 / H747 / H750 / H753 / H755 / H757 | `RTC_ISR`: initialization, status and event flags in one register | `RTC_OR.RTC_OUT_RMP` (PB2) | inside the RTC (`RTC_TAMPCR`, `RTC_BKPxR`) |
+| STM32H7A3 / H7B0 / H7B3, STM32H7R3 / H7R7 / H7S3 / H7S7 | `RTC_ICSR` (initialization, status), `RTC_SR` / `RTC_SCR` (event flags) | `RTC_CR.OUT2EN` | `TAMP` |
+
+- **Register roles.** `Rtc_Reg.h` gives `Rtc.c` the status register, the event register and the output enable of the
+  variant, `Rtc.c` does not test the variant. On the older RTC the event flags are cleared by writing 0 (`rc_w0`) and
+  `INIT` is a read-write bit of the same register: the entry to the initialization mode writes all ones, the exit clears
+  `INIT` only, the clear of a flag writes 0 to the flag and keeps `INIT` - never a read-modify-write of the flags (a flag
+  set between the read and the write would be lost).
+- **Shadow registers.** STM32H7R / STM32H7S bypass the shadow registers (`RTC_CR.BYPSHAD` = 1, ES0596 2.13.2: "RTC
+  calendar read may return transient incorrect value when BYPSHAD = 0"); the calendar is read until two reads agree, the
+  `RSF` wait is not used.
+  The other lines keep the shadow registers and wait for `RSF` after every initialization session.
+- **Alarm write.** STM32H7R / STM32H7S have no `ALRAWF` / `ALRBWF` (the alarm registers are written directly as on the
+  RTC of RM0477); the other lines wait for the flag.
+- **Interrupt lines.** The module polls the event flags in `Rtc_Task` (no interrupt routine, no EXTI line); the priority
+  goes to `RTC_Alarm_IRQn` and `RTC_WKUP_IRQn` (STM32H7R / STM32H7S: `RTC_IRQn`).
+- **Pins** (CubeMX database): RTC_OUT2 (alarm / calibration / wake-up) PB2 AF0, RTC_REFIN PB15 AF0 on every line.
+  RTC_TS / RTC_OUT1 PC13 has no alternate-function entry: `Rtc_InitTimestampGpio` returns `RTC_REQUEST_ERROR` (as on
+  STM32H5).
+- **Backup registers.** 32 registers, forwarded to the Tamp module (the older RTC: `RTC_BKP0R` ... `RTC_BKP31R`, the other
+  lines: `TAMP_BKP0R` ... `TAMP_BKP31R`). The register interface clock `RTCAPBEN` is enabled after the reset; the Tamp
+  module requests it as `RCC_PERIPH_RTC_APB`.
+- **Errata** (Bug AB#2446; ES0392, ES0445, ES0478, ES0491, ES0596). The calendar is read until two reads agree in every
+  field, the milliseconds included ("RTC calendar registers are not locked properly", STM32H742 / H743 / H750 / H753; the
+  BYPSHAD erratum of STM32H7R / STM32H7S above); the `RSF` wait follows every initialization session ("Calendar
+  initialization may fail in case of consecutive INIT mode entry"); "RTC interrupt can be masked by another RTC interrupt"
+  concerns the interrupt routines on the shared EXTI line (the module polls), "Alarm flag may be repeatedly set when the
+  core is stopped in debug" has no workaround (the module does not use the sub-second masks).
 
 ---
 
